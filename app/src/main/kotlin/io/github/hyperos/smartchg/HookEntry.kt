@@ -1,29 +1,22 @@
 package io.github.hyperos.smartchg
 
-import com.highcapable.yukihookapi.annotation.xposed.YukiHookLibXposedEntry
-import com.highcapable.yukihookapi.hook.factory.configure
-import com.highcapable.yukihookapi.hook.factory.encase
-import com.highcapable.yukihookapi.hook.xposed.YukiHookXposedModule
+import android.app.Application
+import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 
-private const val SECURITY_CENTER = "com.miui.securitycenter"
+const val LOG_TAG = "SmartChgLimit"
 
-@YukiHookLibXposedEntry(
-    targetApiVersion = 102,
-    scope = [SECURITY_CENTER],
-    staticScope = true
-)
-object HookEntry : YukiHookXposedModule {
+const val SECURITY_CENTER = "com.miui.securitycenter"
 
-    override fun onInit() = configure {
-        logging { tag = "SmartChgLimit" }
-        dataChannel = false
-    }
+/** Listed in META-INF/xposed/java_init.list. */
+class HookEntry : XposedModule() {
 
-    override fun onHook() = encase {
-        loadApp(SECURITY_CENTER) {
-            withProcess(mainProcessName) { loadHooker(ProtectPageHooker) }
+    override fun onPackageReady(param: PackageReadyParam) {
+        if (param.packageName != SECURITY_CENTER) return
+        when (Application.getProcessName()) {
+            param.applicationInfo.processName -> ProtectPageHooker(this, param.classLoader).hook()
             // Hosts PowerSaveService, which schedules every charge protection.
-            withProcess("$SECURITY_CENTER.remote") { loadHooker(ChargeLimitHooker) }
+            "$SECURITY_CENTER.remote" -> ChargeLimitHooker(this, param.classLoader).hook()
         }
     }
 }
