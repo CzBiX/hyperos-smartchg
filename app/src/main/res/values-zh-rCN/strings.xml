@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">澎湃充电上限</string>
+    <string name="module_description">修改手机管家「电池健康保护」的 80% 充电上限</string>
+    <string name="limit_category">充电上限</string>
+    <string name="limit_title">电池健康保护上限</string>
+    <string name="limit_summary">仅在选择「电池健康保护」时生效</string>
+    <string name="limit_default">默认</string>
+</resources>

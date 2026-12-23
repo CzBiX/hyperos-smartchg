@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperOS Charge Limit</string>
+    <string name="module_description">Change the 80% limit of Battery protection in Security</string>
+    <string name="limit_category">Charge limit</string>
+    <string name="limit_title">Battery protection limit</string>
+    <string name="limit_summary">Only applies when Battery protection is selected</string>
+    <string name="limit_default">Default</string>
+</resources>
