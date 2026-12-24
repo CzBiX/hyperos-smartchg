@@ -10,7 +10,7 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 
 /** Adds the limit setting to the "Battery protection" page. */
-class ProtectPageHooker(private val module: XposedModule, private val classLoader: ClassLoader) {
+class ProtectPageHooker(private val module: XposedModule, val classLoader: ClassLoader) {
 
     private companion object {
         const val KEY_ALWAYS_PROTECT = "cb_always_charge_protect"
@@ -19,7 +19,7 @@ class ProtectPageHooker(private val module: XposedModule, private val classLoade
     fun hook() {
         val onCreatePreferences = loadHostClass("com.miui.powercenter.nightcharge.ChargeProtectFragment")
             .getDeclaredMethod("onCreatePreferences", Bundle::class.java, String::class.java)
-        module.hook(onCreatePreferences).intercept { chain ->
+        module.hook(onCreatePreferences).setId(HOOK_ID).intercept { chain ->
             val result = chain.proceed()
             addLimitPreference(chain.thisObject)
             result

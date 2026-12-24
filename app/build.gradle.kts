@@ -10,7 +10,9 @@ android {
         applicationId = "io.github.hyperos.smartchg"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
+        // Unix time in seconds: frameworks only hot reload an update whose versionCode changed.
+        // Stays below the maximum of 2100000000 until 2036.
+        versionCode = (System.currentTimeMillis() / 1000).toInt()
         versionName = "1.0.0"
     }
 

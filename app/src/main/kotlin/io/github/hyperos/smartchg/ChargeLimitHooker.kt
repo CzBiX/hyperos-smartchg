@@ -10,14 +10,24 @@ import android.database.ContentObserver
 import android.util.Log
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Rewrites the hard-coded 80% that the host sends to the charging driver.
  *
  * Hooks the framework's IMiCharge instead of the host's callers, whose names are obfuscated
  * and change between versions.
+ *
+ * @param alwaysOpen Whether MODE_ALWAYS currently limits charging. False while the periodic full
+ * charge is allowed. Also the lock that keeps a re-apply from landing after the host has closed the
+ * protection. A hot reload passes the same instance on, so calls still running in the previous
+ * version stay in sync with the new one.
  */
-class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoader) {
+class ChargeLimitHooker(
+    private val module: XposedModule,
+    val classLoader: ClassLoader,
+    val alwaysOpen: AtomicBoolean,
+) {
 
     private companion object {
         const val PATH_SMART_CHG = "smart_chg"
@@ -30,11 +40,9 @@ class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoad
         const val NOTIFICATION_TEXT = "pc_health_charge_protect_noti_summary_title"
     }
 
-    /** Keeps a re-apply from landing after the host has closed the protection. */
-    private val lock = Any()
-
-    /** Whether MODE_ALWAYS currently limits charging. False while the periodic full charge is allowed. */
-    private var alwaysOpen = false
+    /** Unregisters the limit observer. Null until the application has started. */
+    @Volatile
+    private var stopObserving: (() -> Unit)? = null
 
     private val setMiChargePath: Method = Class.forName("miui.util.IMiCharge", false, classLoader)
         .getDeclaredMethod("setMiChargePath", String::class.java, String::class.java)
@@ -45,17 +53,34 @@ class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoad
 
     fun hook() {
         hookSetMiChargePath()
-        onApplicationReady { app ->
-            val textId = findNotificationText(app)
-            if (textId != 0) hookNotificationText(app, textId)
-            observeLimit(app, textId)
-        }
+        onApplicationReady { app -> hookApplication(app) }
+    }
+
+    /** Takes over from the previous version, in a process whose application has already started. */
+    fun hookReloaded() {
+        hookSetMiChargePath()
+        val observer = hookApplication(currentApplication.invoke(null) as Application)
+        // Catches up on a change made while neither version was observing.
+        observer.onChange(false)
+    }
+
+    /** Prepares for being replaced. Returns false while the application is still starting. */
+    fun stop(): Boolean {
+        val stop = stopObserving ?: return false
+        stop()
+        return true
+    }
+
+    private fun hookApplication(app: Application): ContentObserver {
+        val textId = findNotificationText(app)
+        if (textId != 0) hookNotificationText(app, textId)
+        return observeLimit(app, textId)
     }
 
     private fun onApplicationReady(action: (Application) -> Unit) {
         val onCreate = Instrumentation::class.java
             .getDeclaredMethod("callApplicationOnCreate", Application::class.java)
-        module.hook(onCreate).intercept { chain ->
+        module.hook(onCreate).setId(HOOK_ID).intercept { chain ->
             val result = chain.proceed()
             // The process may also create applications of other packages.
             val app = chain.getArg(0) as Application
@@ -65,22 +90,22 @@ class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoad
     }
 
     private fun hookSetMiChargePath() {
-        module.hook(setMiChargePath).intercept { chain ->
+        module.hook(setMiChargePath).setId(HOOK_ID).intercept { chain ->
             if (chain.getArg(0) != PATH_SMART_CHG) return@intercept chain.proceed()
             when (chain.getArg(1)) {
-                STOCK_OPEN -> synchronized(lock) {
+                STOCK_OPEN -> synchronized(alwaysOpen) {
                     val resolver = (currentApplication.invoke(null) as Application?)?.contentResolver
                     // The mode 1 protections send the same command and keep the stock limit.
-                    alwaysOpen = resolver != null && ChargeLimit.isAlwaysMode(resolver)
-                    if (resolver == null || !alwaysOpen) return@synchronized chain.proceed()
+                    alwaysOpen.set(resolver != null && ChargeLimit.isAlwaysMode(resolver))
+                    if (resolver == null || !alwaysOpen.get()) return@synchronized chain.proceed()
                     val limit = ChargeLimit.get(resolver)
                     val command = "0x" + ((limit shl 16) or COMMON_PROTECT_ON).toString(16)
                     chain.proceed(arrayOf<Any>(PATH_SMART_CHG, command)).also {
                         module.log(Log.INFO, LOG_TAG, "Apply limit $limit%: $command, result: $it")
                     }
                 }
-                STOCK_CLOSE -> synchronized(lock) {
-                    alwaysOpen = false
+                STOCK_CLOSE -> synchronized(alwaysOpen) {
+                    alwaysOpen.set(false)
                     chain.proceed()
                 }
                 else -> chain.proceed()
@@ -88,20 +113,23 @@ class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoad
         }
     }
 
-    private fun observeLimit(app: Application, notificationTextId: Int) {
+    private fun observeLimit(app: Application, notificationTextId: Int): ContentObserver {
         // Without a handler, onChange runs on a binder thread, not the main thread:
         // setMiChargePath waits up to 2 seconds for the HAL.
-        app.contentResolver.registerContentObserver(ChargeLimit.uri, false, object : ContentObserver(null) {
+        val observer = object : ContentObserver(null) {
             override fun onChange(selfChange: Boolean) {
-                synchronized(lock) {
-                    if (!alwaysOpen) return
+                synchronized(alwaysOpen) {
+                    if (!alwaysOpen.get()) return
                     val miCharge = setMiChargePath.declaringClass.getMethod("getInstance").invoke(null)
                     // Passes through the hook above, which fills in the new limit.
                     setMiChargePath.invoke(miCharge, PATH_SMART_CHG, STOCK_OPEN)
                 }
                 if (notificationTextId != 0) refreshNotification(app, notificationTextId)
             }
-        })
+        }
+        app.contentResolver.registerContentObserver(ChargeLimit.uri, false, observer)
+        stopObserving = { app.contentResolver.unregisterContentObserver(observer) }
+        return observer
     }
 
     @SuppressLint("DiscouragedApi")
@@ -115,7 +143,7 @@ class ChargeLimitHooker(private val module: XposedModule, classLoader: ClassLoad
     private fun hookNotificationText(app: Application, textId: Int) {
         val getString = Context::class.java
             .getDeclaredMethod("getString", Int::class.javaPrimitiveType, Array<Any>::class.java)
-        module.hook(getString).intercept { chain ->
+        module.hook(getString).setId(HOOK_ID).intercept { chain ->
             if (chain.getArg(0) != textId) return@intercept chain.proceed()
             val limit = ChargeLimit.format(ChargeLimit.get(app.contentResolver))
             chain.proceed(arrayOf<Any>(textId, arrayOf<Any>(limit)))
