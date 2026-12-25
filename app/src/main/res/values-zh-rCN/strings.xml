@@ -6,4 +6,6 @@
     <string name="limit_title">电池健康保护上限</string>
     <string name="limit_summary">仅在选择「电池健康保护」时生效</string>
     <string name="limit_default">默认</string>
+    <string name="release">本次充满</string>
+    <string name="released">本次充电不限制上限</string>
 </resources>

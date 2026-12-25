@@ -6,4 +6,6 @@
     <string name="limit_title">Battery protection limit</string>
     <string name="limit_summary">Only applies when Battery protection is selected</string>
     <string name="limit_default">Default</string>
+    <string name="release">Charge fully this time</string>
+    <string name="released">No charge limit for this charge</string>
 </resources>

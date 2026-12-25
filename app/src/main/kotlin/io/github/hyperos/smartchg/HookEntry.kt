@@ -1,6 +1,8 @@
 package io.github.hyperos.smartchg
 
 import android.app.Application
+import android.content.Context
+import android.content.res.Resources
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -17,6 +19,10 @@ const val SECURITY_CENTER = "com.miui.securitycenter"
  * releases: a hot reload replaces the hook of the previous version that has the same ID.
  */
 const val HOOK_ID = "smartchg"
+
+/** The module's own resources, in the language of the host's [context]. */
+fun XposedModule.resourcesFor(context: Context): Resources = context.packageManager
+    .getResourcesForApplication(moduleApplicationInfo, context.resources.configuration)
 
 /** Listed in META-INF/xposed/java_init.list. */
 class HookEntry : XposedModule() {
@@ -40,7 +46,8 @@ class HookEntry : XposedModule() {
                 protectPage = ProtectPageHooker(this, param.classLoader).also { it.hook() }
             // Hosts PowerSaveService, which schedules every charge protection.
             "$SECURITY_CENTER.remote" ->
-                chargeLimit = ChargeLimitHooker(this, param.classLoader, AtomicBoolean()).also { it.hook() }
+                chargeLimit = ChargeLimitHooker(this, param.classLoader, AtomicBoolean(), AtomicBoolean())
+                    .also { it.hook() }
             else -> detach()
         }
     }
@@ -53,7 +60,7 @@ class HookEntry : XposedModule() {
         if (chargeLimit?.stop() == false) return false
         val hostClassLoader = chargeLimit?.classLoader ?: protectPage?.classLoader
         if (hostClassLoader != null) {
-            param.setSavedInstanceState(arrayOf<Any?>(hostClassLoader, chargeLimit?.alwaysOpen))
+            param.setSavedInstanceState(arrayOf<Any?>(hostClassLoader, chargeLimit?.alwaysOpen, chargeLimit?.released))
         }
         return true
     }
@@ -64,9 +71,12 @@ class HookEntry : XposedModule() {
             // Has no state to take over.
             if (param.isSystemServer) return hookSystemServer()
             // Without a state, the previous version hooked nothing in this process.
-            val (classLoader, alwaysOpen) = param.savedInstanceState as Array<*>? ?: return
+            val state = param.savedInstanceState as Array<*>? ?: return
+            val (classLoader, alwaysOpen) = state
             if (alwaysOpen != null) {
-                chargeLimit = ChargeLimitHooker(this, classLoader as ClassLoader, alwaysOpen as AtomicBoolean)
+                // Missing when the previous version could not release the limit yet.
+                val released = state.getOrNull(2) as AtomicBoolean? ?: AtomicBoolean()
+                chargeLimit = ChargeLimitHooker(this, classLoader as ClassLoader, alwaysOpen as AtomicBoolean, released)
                     .also { it.hookReloaded() }
             } else {
                 // A page that is already open keeps its setting from the previous version, which still works.

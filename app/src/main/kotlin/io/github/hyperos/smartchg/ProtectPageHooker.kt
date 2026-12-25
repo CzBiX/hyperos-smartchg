@@ -30,8 +30,7 @@ class ProtectPageHooker(private val module: XposedModule, val classLoader: Class
         // The host removes this option on devices without the common protect capability.
         val always = fragment.call("findPreference", KEY_ALWAYS_PROTECT) ?: return
         val context = fragment.call("requireContext") as Context
-        val resources = context.packageManager
-            .getResourcesForApplication(module.moduleApplicationInfo, context.resources.configuration)
+        val resources = module.resourcesFor(context)
         val stockSummary = always.call("getSummary").toString()
 
         fun showStockSummary(limit: Int) = always.call(
