@@ -5,6 +5,7 @@ import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.util.concurrent.atomic.AtomicBoolean
 
 const val LOG_TAG = "SmartChgLimit"
@@ -22,9 +23,18 @@ class HookEntry : XposedModule() {
 
     private var protectPage: ProtectPageHooker? = null
     private var chargeLimit: ChargeLimitHooker? = null
+    private var inSystemServer = false
+
+    override fun onSystemServerStarting(param: SystemServerStartingParam) = hookSystemServer()
+
+    private fun hookSystemServer() {
+        inSystemServer = true
+        SystemServerHooker(this).hook()
+    }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != SECURITY_CENTER) return
+        // system_server may load the package too, but must not detach.
+        if (inSystemServer || param.packageName != SECURITY_CENTER) return
         when (Application.getProcessName()) {
             param.applicationInfo.processName ->
                 protectPage = ProtectPageHooker(this, param.classLoader).also { it.hook() }
@@ -48,9 +58,11 @@ class HookEntry : XposedModule() {
         return true
     }
 
-    /** Runs in the new version, which does not receive [onPackageReady] again. */
+    /** Runs in the new version, which receives neither [onSystemServerStarting] nor [onPackageReady] again. */
     override fun onHotReloaded(param: HotReloadedParam) {
         try {
+            // Has no state to take over.
+            if (param.isSystemServer) return hookSystemServer()
             // Without a state, the previous version hooked nothing in this process.
             val (classLoader, alwaysOpen) = param.savedInstanceState as Array<*>? ?: return
             if (alwaysOpen != null) {

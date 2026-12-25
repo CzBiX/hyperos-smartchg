@@ -9,7 +9,6 @@ import android.content.Context
 import android.database.ContentObserver
 import android.util.Log
 import io.github.libxposed.api.XposedModule
-import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,10 +29,7 @@ class ChargeLimitHooker(
 ) {
 
     private companion object {
-        const val PATH_SMART_CHG = "smart_chg"
-
-        // (percent << 16) | common protect (0x10) | on (0x1)
-        const val COMMON_PROTECT_ON = 0x11
+        // 80% of the common protect, see SmartCharge.
         const val STOCK_OPEN = "0x500011"
         const val STOCK_CLOSE = "0x10"
 
@@ -44,13 +40,6 @@ class ChargeLimitHooker(
     @Volatile
     private var stopObserving: (() -> Unit)? = null
 
-    private val setMiChargePath: Method = Class.forName("miui.util.IMiCharge", false, classLoader)
-        .getDeclaredMethod("setMiChargePath", String::class.java, String::class.java)
-
-    @SuppressLint("PrivateApi")
-    private val currentApplication: Method =
-        Class.forName("android.app.ActivityThread").getMethod("currentApplication")
-
     fun hook() {
         hookSetMiChargePath()
         onApplicationReady { app -> hookApplication(app) }
@@ -59,7 +48,7 @@ class ChargeLimitHooker(
     /** Takes over from the previous version, in a process whose application has already started. */
     fun hookReloaded() {
         hookSetMiChargePath()
-        val observer = hookApplication(currentApplication.invoke(null) as Application)
+        val observer = hookApplication(SmartCharge.currentApplication!!)
         // Catches up on a change made while neither version was observing.
         observer.onChange(false)
     }
@@ -90,19 +79,15 @@ class ChargeLimitHooker(
     }
 
     private fun hookSetMiChargePath() {
-        module.hook(setMiChargePath).setId(HOOK_ID).intercept { chain ->
-            if (chain.getArg(0) != PATH_SMART_CHG) return@intercept chain.proceed()
+        module.hook(SmartCharge.setMiChargePath).setId(HOOK_ID).intercept { chain ->
+            if (chain.getArg(0) != SmartCharge.PATH) return@intercept chain.proceed()
             when (chain.getArg(1)) {
                 STOCK_OPEN -> synchronized(alwaysOpen) {
-                    val resolver = (currentApplication.invoke(null) as Application?)?.contentResolver
+                    val resolver = SmartCharge.currentApplication?.contentResolver
                     // The mode 1 protections send the same command and keep the stock limit.
                     alwaysOpen.set(resolver != null && ChargeLimit.isAlwaysMode(resolver))
                     if (resolver == null || !alwaysOpen.get()) return@synchronized chain.proceed()
-                    val limit = ChargeLimit.get(resolver)
-                    val command = "0x" + ((limit shl 16) or COMMON_PROTECT_ON).toString(16)
-                    chain.proceed(arrayOf<Any>(PATH_SMART_CHG, command)).also {
-                        module.log(Log.INFO, LOG_TAG, "Apply limit $limit%: $command, result: $it")
-                    }
+                    SmartCharge.proceedWithLimit(module, chain, resolver)
                 }
                 STOCK_CLOSE -> synchronized(alwaysOpen) {
                     alwaysOpen.set(false)
@@ -120,9 +105,10 @@ class ChargeLimitHooker(
             override fun onChange(selfChange: Boolean) {
                 synchronized(alwaysOpen) {
                     if (!alwaysOpen.get()) return
+                    val setMiChargePath = SmartCharge.setMiChargePath
                     val miCharge = setMiChargePath.declaringClass.getMethod("getInstance").invoke(null)
                     // Passes through the hook above, which fills in the new limit.
-                    setMiChargePath.invoke(miCharge, PATH_SMART_CHG, STOCK_OPEN)
+                    setMiChargePath.invoke(miCharge, SmartCharge.PATH, STOCK_OPEN)
                 }
                 if (notificationTextId != 0) refreshNotification(app, notificationTextId)
             }
@@ -150,7 +136,11 @@ class ChargeLimitHooker(
         }
     }
 
-    /** The host uses the text's resource ID as the notification ID. */
+    /**
+     * The host uses the text's resource ID as the notification ID. Runs in the host's process, so the
+     * host's notification permission applies.
+     */
+    @SuppressLint("NotificationPermission")
     private fun refreshNotification(app: Application, textId: Int) {
         val manager = app.getSystemService(NotificationManager::class.java)
         val posted = manager.activeNotifications.firstOrNull { it.id == textId } ?: return
